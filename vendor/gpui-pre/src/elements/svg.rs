@@ -159,7 +159,8 @@ impl Element for Svg {
                 let scale_factor = window.scale_factor();
                 let animation = self
                     .transformation
-                    .filter(|timed| timed.is_animated() && !cx.reduce_motion())
+                    // HERDR: an essential animation (a spinner showing status) keeps running.
+                    .filter(|timed| timed.is_animated() && (timed.essential || !cx.reduce_motion()))
                     .map(|timed| SpriteAnimation::new(timed, center, scale_factor));
                 // Without an animation, such as with reduced motion, the SVG is
                 // drawn at its starting transformation.
@@ -393,6 +394,7 @@ pub struct TimedTransformation {
     alpha_easing: Easing,
     alternate: bool,
     min_frame_interval: Option<Duration>,
+    essential: bool,
 }
 
 impl TimedTransformation {
@@ -409,6 +411,7 @@ impl TimedTransformation {
             alpha_easing: Easing::Linear,
             alternate: false,
             min_frame_interval: None,
+            essential: false,
         }
     }
 
@@ -473,6 +476,15 @@ impl TimedTransformation {
     /// instead of jumping back to the start.
     pub fn alternate(mut self) -> Self {
         self.alternate = true;
+        self
+    }
+
+    // HERDR: spinners that show status keep turning under reduced motion.
+    /// Keep animating when [`App::reduce_motion`](crate::App::reduce_motion) is
+    /// set. Use it only for motion that carries information, such as a spinner
+    /// showing that work is in progress.
+    pub fn essential(mut self) -> Self {
+        self.essential = true;
         self
     }
 
@@ -669,6 +681,36 @@ mod tests {
             assert!(pose.center_offset.iter().all(|offset| offset.abs() < 1e-3));
         }
         assert_eq!(renders.get(), renders_before_frames);
+    }
+
+    #[crate::test]
+    fn test_only_essential_animations_run_under_reduced_motion(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let spinner =
+            TimedTransformation::rotation(Duration::from_secs(1), Transformation::default());
+        let (_, window) = cx.add_window_view(move |_, _| AnimatedSvgView {
+            transformation: spinner,
+            renders: Rc::default(),
+        });
+        window.run_until_parked();
+        let animated = |window: &mut VisualTestContext| {
+            window.update(|window, _| {
+                window
+                    .rendered_frame
+                    .scene
+                    .monochrome_sprites
+                    .iter()
+                    .any(|sprite| sprite.animation != SpriteAnimationId::NONE)
+            })
+        };
+        assert!(!animated(window), "decorative motion stops");
+
+        let (_, window) = cx.add_window_view(move |_, _| AnimatedSvgView {
+            transformation: spinner.essential(),
+            renders: Rc::default(),
+        });
+        window.run_until_parked();
+        assert!(animated(window), "a status spinner keeps turning");
     }
 
     #[crate::test]
