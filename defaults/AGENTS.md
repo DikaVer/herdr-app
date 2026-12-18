@@ -1359,7 +1359,9 @@ the same limits, previews and removal as picked images.
 `.id("file-row").drag_paths([absolutePath], { on: machine })` makes a plain layout
 element a file/folder drag source for terminals. Omit `on` (or use null)
 for local paths; remote paths retain their source machine. Ordinary clicks
-still work; dropping outside a terminal cancels without pasting.
+still work; dropping outside a terminal cancels without pasting. While files
+(from the system or a mod) are dragged over a terminal, it is outlined and says
+"Drop to insert the path".
 A terminal on the source machine receives quoted paths without Enter.
 Local files dropped onto a remote terminal are copied there like an OS file
 drop; local folders and remote paths dropped onto another machine are refused.

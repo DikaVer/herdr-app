@@ -1760,6 +1760,42 @@ fn is_image_bytes(bytes: &[u8]) -> bool {
 /// daemon, not of this app, so they cannot open it, and the file is gone
 /// within seconds. This app can read it now, so it copies the bytes into the
 /// temp directory and the pane gets a path that stays readable.
+/// Shown over the terminal while files are dragged onto it, from the system or
+/// a mod: without it nothing says that a drop pastes their paths (which an
+/// agent such as Claude Code then attaches).
+fn drop_hint(group: SharedString) -> impl IntoElement {
+    let accent = crate::settings::color("accent");
+    div()
+        .absolute()
+        .inset_0()
+        .invisible()
+        // GPUI applies group drag-over styles only to an element with a hitbox,
+        // and an empty group-hover style is the one way to get one that neither
+        // takes clicks nor changes the cursor.
+        .group_hover(group.clone(), |s| s)
+        .group_drag_over::<ExternalPaths>(group.clone(), |s| s.visible())
+        .group_drag_over::<herdr_shell::DraggedPaths>(group, |s| s.visible())
+        // The label sits at the top: in the middle, the dragged file's own
+        // preview under the pointer would often cover it.
+        .flex()
+        .justify_center()
+        .items_start()
+        .pt_6()
+        .border_2()
+        .border_color(accent)
+        .bg(accent.opacity(0.08))
+        .child(
+            div()
+                .px_3()
+                .py_1p5()
+                .rounded_md()
+                .bg(crate::settings::color("raised"))
+                .text_color(hsla(vt::theme().fg))
+                .text_sm()
+                .child("Drop to insert the path"),
+        )
+}
+
 fn stage_temporary_screenshot(paths: &[PathBuf]) -> Option<Vec<PathBuf>> {
     let [path] = paths else {
         return None;
@@ -3339,8 +3375,10 @@ impl Render for TerminalView {
         };
         let address = self.address.clone();
 
+        let drop_group = SharedString::from(format!("term-drop-{}", self.address));
         div()
             .id(SharedString::from(format!("term-{}", self.address)))
+            .group(drop_group.clone())
             .track_focus(&self.focus)
             .key_context("Terminal")
             .size_full()
@@ -3706,6 +3744,7 @@ impl Render for TerminalView {
                         .child(format!("[{why}]")),
                 )
             })
+            .child(drop_hint(drop_group))
             .when_some(self.sending.last(), |d, (_, label)| {
                 d.child(
                     div()
