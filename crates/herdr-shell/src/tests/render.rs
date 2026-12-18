@@ -4081,6 +4081,47 @@ export default class Motion extends View {
 }
 
 #[gpui::test]
+fn a_cubic_bezier_easing_crosses_the_bridge_as_its_four_points(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+
+    // y beyond 1 is allowed: it overshoots, as in CSS.
+    let source = r#"
+import { View, div } from "gpui-kit";
+
+export default class Motion extends View {
+  render() {
+    return div()
+      .id("drawer")
+      .w(320)
+      .transition("width", { duration: 240, easing: [0.32, 0.72, 0, 1.4] })
+      .loop("opacity", { from: 0.4, to: 1, easing: [0.23, 1, 0.32, 1] });
+  }
+}
+"#;
+
+    let view_type = runtime.load_source("bezier", source).expect("load");
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let object = context
+        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
+        .expect("instantiate");
+
+    let tree = context.update(|window, cx| {
+        runtime
+            .render_to_spec(&object, None, window, cx)
+            .expect("a valid cubic-bezier easing must render")
+    });
+
+    assert!(
+        tree.contains(":transition(width, 240ms, 0ms, cubic-bezier(0.32, 0.72, 0, 1.4))"),
+        "the curve's control points were not retained in the snapshot: {tree}"
+    );
+}
+
+#[gpui::test]
 fn native_overflow_scroll_behaviors_survive_script_render_and_materialize(cx: &mut TestAppContext) {
     cx.update(|cx| crate::init(cx));
 
@@ -5301,7 +5342,7 @@ export default class BadMotion extends View {
     assert!(
         error
             .to_string()
-            .contains("linear, ease-in, ease-out or ease-in-out"),
+            .contains("linear, ease-in, ease-out, ease-in-out or [x1, y1, x2, y2]"),
         "the error must name the snapshot-safe easing values: {error}"
     );
 }
@@ -5334,6 +5375,21 @@ fn motion_rejects_non_finite_or_physically_invalid_policies(cx: &mut TestAppCont
             "zero-epsilon",
             r#"div().left(20).spring("left", { epsilon: 0 })"#,
             "epsilon must be a finite positive number",
+        ),
+        (
+            "bezier-x-outside-time",
+            r#"div().opacity(0.5).transition("opacity", { duration: 120, easing: [1.2, 0, 0.5, 1] })"#,
+            "x1, x2 in 0..1",
+        ),
+        (
+            "bezier-three-points",
+            r#"div().opacity(0.5).loop("opacity", { from: 0, to: 1, easing: [0.2, 0, 1] })"#,
+            "loop easing must be",
+        ),
+        (
+            "bezier-not-finite",
+            r#"div().opacity(0.5).transition("opacity", { duration: 120, easing: [0.2, NaN, 0.3, 1] })"#,
+            "finite numbers",
         ),
     ] {
         let source = format!(

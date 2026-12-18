@@ -1407,9 +1407,24 @@ impl SpecArena {
                         Bridged::Str(property),
                         Bridged::Number(duration),
                         Bridged::Number(delay),
-                        Bridged::Str(easing),
+                        easing @ ..,
                     ] = args.as_slice()
                     {
+                        // One easing name, or the four cubic-bezier points.
+                        let easing = match easing {
+                            [Bridged::Str(name)] => name.clone(),
+                            points => format!(
+                                "cubic-bezier({})",
+                                points
+                                    .iter()
+                                    .map(|point| match point {
+                                        Bridged::Number(n) => n.to_string(),
+                                        _ => "?".to_owned(),
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            ),
+                        };
                         out.push_str(&format!(
                             " :transition({property}, {duration}ms, {delay}ms, {easing})"
                         ));

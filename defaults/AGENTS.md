@@ -1311,7 +1311,11 @@ Rules:
   an icon once every 900 ms: a ring spinner, e.g.
   `mods/workspace-chrome/spinner.svg`), or `.loop("opacity", { from:
   0.4, to: 1, period: 1200 })` (also width, height, left, top), and
-  `.transition(...)` for changes. These animations run without your script
+  `.transition(...)` for changes. `easing` takes `"linear"`, `"ease-in"`,
+  `"ease-out"`, `"ease-in-out"` or CSS cubic-bezier points: use
+  `[0.23, 1, 0.32, 1]` for UI entering and `[0.32, 0.72, 0, 1]` for
+  drawers and sheets, e.g. `.transition("left", { duration: 240,
+  easing: [0.32, 0.72, 0, 1] })`. These animations run without your script
   and stop when hidden. An SVG spin or an opacity loop on a plain SVG can
   reuse the window's rendered scene. Other loops and active transitions can
   rebuild the native view every frame, so keep those animated views small.

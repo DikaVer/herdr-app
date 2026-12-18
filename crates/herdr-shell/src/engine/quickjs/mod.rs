@@ -6069,6 +6069,26 @@ globalThis.__gpui = (() => {
     return value;
   };
 
+  // A motion's easing: one of the four names, or CSS cubic-bezier control
+  // points [x1, y1, x2, y2] with x in 0..1. Returns the arguments to record.
+  const motionEasing = (easing, kind) => {
+    if (["linear", "ease-in", "ease-out", "ease-in-out"].includes(easing)) return [easing];
+    if (
+      Array.isArray(easing) &&
+      easing.length === 4 &&
+      easing.every((n) => typeof n === "number" && Number.isFinite(n)) &&
+      easing[0] >= 0 && easing[0] <= 1 && easing[2] >= 0 && easing[2] <= 1
+    ) {
+      return easing;
+    }
+    throw new TypeError(
+      kind +
+        " easing must be linear, ease-in, ease-out, ease-in-out or [x1, y1, x2, y2]" +
+        " with finite numbers and x1, x2 in 0..1; got " +
+        JSON.stringify(easing),
+    );
+  };
+
   methods.transition = function (property, options) {
     property = String(property);
     if (!["opacity", "width", "height", "left", "top"].includes(property)) {
@@ -6080,19 +6100,8 @@ globalThis.__gpui = (() => {
     const policy = typeof options === "number" ? { duration: options } : (options ?? {});
     const duration = finiteDuration(policy.duration ?? 0, "transition duration");
     const delay = finiteDuration(policy.delay ?? 0, "transition delay");
-    const easing = policy.easing ?? "ease-out";
-    if (!["linear", "ease-in", "ease-out", "ease-in-out"].includes(easing)) {
-      throw new TypeError(
-        "transition easing must be linear, ease-in, ease-out or ease-in-out; got " +
-          JSON.stringify(easing),
-      );
-    }
-    __apply(this.__id, "transition", [
-      property,
-      duration,
-      delay,
-      easing,
-    ]);
+    const easing = motionEasing(policy.easing ?? "ease-out", "transition");
+    __apply(this.__id, "transition", [property, duration, delay, ...easing]);
     return this;
   };
 
@@ -6145,13 +6154,8 @@ globalThis.__gpui = (() => {
     }
     const period = finiteDuration(policy.period ?? 1000, "loop period");
     if (period < 100) throw new RangeError("loop period must be at least 100 milliseconds");
-    const easing = policy.easing ?? "ease-in-out";
-    if (!["linear", "ease-in", "ease-out", "ease-in-out"].includes(easing)) {
-      throw new TypeError(
-        "loop easing must be linear, ease-in, ease-out or ease-in-out; got " + JSON.stringify(easing),
-      );
-    }
-    __apply(this.__id, "loop", [property, policy.from, policy.to, period, easing]);
+    const easing = motionEasing(policy.easing ?? "ease-in-out", "loop");
+    __apply(this.__id, "loop", [property, policy.from, policy.to, period, ...easing]);
     return this;
   };
 

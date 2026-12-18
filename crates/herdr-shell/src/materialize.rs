@@ -131,7 +131,7 @@ use gpui_base::{
     animation::{ease_in_cubic, ease_in_out_cubic, ease_out_cubic},
     h_flex,
     input::{Input, InputBase},
-    motion::{Spring, Transition, spring, transition},
+    motion::{Easing, Spring, Transition, spring, transition},
     v_flex,
 };
 
@@ -667,13 +667,69 @@ enum MotionPolicy {
     Transition {
         duration: Duration,
         delay: Duration,
-        easing: String,
+        easing: MotionEasing,
     },
     Spring {
         response: Duration,
         damping: f32,
         epsilon: f32,
     },
+}
+
+/// The curve of a `transition` or `loop`. The four names keep their cubic
+/// curves; `CubicBezier` is CSS `cubic-bezier(x1, y1, x2, y2)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum MotionEasing {
+    Linear,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+    CubicBezier { x1: f32, y1: f32, x2: f32, y2: f32 },
+}
+
+impl MotionEasing {
+    /// Reads the easing the script recorded after a motion's other arguments:
+    /// one name, or the four control points. The script validated them, so
+    /// `None` means a host bug and the caller drops the motion.
+    fn from_args(args: &[Bridged]) -> Option<Self> {
+        match args {
+            [Bridged::Str(name)] => match name.as_str() {
+                "linear" => Some(Self::Linear),
+                "ease-in" => Some(Self::EaseIn),
+                "ease-out" => Some(Self::EaseOut),
+                "ease-in-out" => Some(Self::EaseInOut),
+                _ => None,
+            },
+            [
+                Bridged::Number(x1),
+                Bridged::Number(y1),
+                Bridged::Number(x2),
+                Bridged::Number(y2),
+            ] => {
+                let (x1, y1, x2, y2) = (*x1 as f32, *y1 as f32, *x2 as f32, *y2 as f32);
+                // Same rule as CSS: x stays in 0..=1 so time runs forward.
+                Easing::cubic_bezier(x1, y1, x2, y2).ok()?;
+                Some(Self::CubicBezier { x1, y1, x2, y2 })
+            }
+            _ => None,
+        }
+    }
+
+    /// Maps progress in `0..=1` through the curve. A Bézier whose y control
+    /// points leave `0..=1` overshoots; callers clamp where that matters.
+    fn sample(self, x: f32) -> f32 {
+        match self {
+            Self::Linear => x.clamp(0.0, 1.0),
+            Self::EaseIn => ease_in_cubic(x),
+            Self::EaseOut => ease_out_cubic(x),
+            Self::EaseInOut => ease_in_out_cubic(x),
+            // gpui-kit solves x(s) = t like browsers do (Newton, then
+            // bisection), so the curve matches the same points in CSS.
+            Self::CubicBezier { x1, y1, x2, y2 } => {
+                Easing::CubicBezier { x1, y1, x2, y2 }.sample(x)
+            }
+        }
+    }
 }
 
 /// Materializes a snapshot's root and every descendant.
@@ -3042,9 +3098,10 @@ pub(in crate::materialize) fn resolve_ops(
                     Bridged::Str(property),
                     Bridged::Number(duration),
                     Bridged::Number(delay),
-                    Bridged::Str(easing),
+                    easing @ ..,
                 ] = args.as_slice()
                     && let Some(property) = MotionProperty::parse(property)
+                    && let Some(easing) = MotionEasing::from_args(easing)
                 {
                     set_motion(
                         &mut motions,
@@ -3055,7 +3112,7 @@ pub(in crate::materialize) fn resolve_ops(
                                     .unwrap_or(Duration::ZERO),
                                 delay: checked_milliseconds(f64::from(*delay))
                                     .unwrap_or(Duration::ZERO),
-                                easing: easing.clone(),
+                                easing,
                             },
                         },
                     );
@@ -3109,9 +3166,10 @@ pub(in crate::materialize) fn resolve_ops(
                     Bridged::Number(from),
                     Bridged::Number(to),
                     Bridged::Number(period),
-                    Bridged::Str(easing),
+                    easing @ ..,
                 ] = args.as_slice()
                     && let Some(property) = MotionProperty::parse(property)
+                    && let Some(easing) = MotionEasing::from_args(easing)
                 {
                     behavior.loops.retain(|l| l.property != property);
                     behavior.loops.push(Loop {
@@ -3119,7 +3177,7 @@ pub(in crate::materialize) fn resolve_ops(
                         from: *from as f32,
                         to: *to as f32,
                         period: period.max(100.0),
-                        easing: easing.clone(),
+                        easing,
                     });
                 }
             }
@@ -3243,7 +3301,7 @@ struct Loop {
     from: f32,
     to: f32,
     period: f64,
-    easing: String,
+    easing: MotionEasing,
 }
 
 /// Shared phase for loops that sample their values during materialization.
@@ -3288,11 +3346,13 @@ fn svg_animation(
         return None;
     }
 
-    let easing = match fade.easing.as_str() {
-        "linear" => Easing::Linear,
-        "ease-in" => Easing::EaseInCubic,
-        "ease-out" => Easing::EaseOutCubic,
-        _ => Easing::EaseInOutCubic,
+    let easing = match fade.easing {
+        MotionEasing::Linear => Easing::Linear,
+        MotionEasing::EaseIn => Easing::EaseInCubic,
+        MotionEasing::EaseOut => Easing::EaseOutCubic,
+        MotionEasing::EaseInOut => Easing::EaseInOutCubic,
+        // The scene has no Bézier curve: sample this loop in `apply_loops`.
+        MotionEasing::CubicBezier { .. } => return None,
     };
     let animation = TimedTransformation::new(checked_milliseconds(fade.period)?)
         .from(Transformation::alpha(fade.from))
@@ -3356,12 +3416,7 @@ fn apply_loops<'a>(behavior: &'a Behavior, refinement: &mut StyleRefinement, win
     for l in &behavior.loops {
         let phase = (now % l.period) / l.period;
         let x = if phase < 0.5 { phase * 2.0 } else { 2.0 - phase * 2.0 } as f32;
-        let eased = match l.easing.as_str() {
-            "linear" => x,
-            "ease-in" => ease_in_cubic(x),
-            "ease-out" => ease_out_cubic(x),
-            _ => ease_in_out_cubic(x),
-        };
+        let eased = l.easing.sample(x);
         let value = l.from + (l.to - l.from) * eased;
         match l.property {
             MotionProperty::Opacity => refinement.opacity = Some(value.clamp(0.0, 1.0)),
@@ -3399,14 +3454,11 @@ fn apply_motion(
         match motion.property {
             MotionProperty::Opacity => {
                 if let Some(target) = refinement.opacity {
-                    refinement.opacity = Some(sample_f32(
-                        identity.clone(),
-                        channel,
-                        target,
-                        &motion.policy,
-                        window,
-                        cx,
-                    ));
+                    // A Bézier easing may overshoot; opacity cannot.
+                    refinement.opacity = Some(
+                        sample_f32(identity.clone(), channel, target, &motion.policy, window, cx)
+                            .clamp(0.0, 1.0),
+                    );
                 }
             }
             MotionProperty::Width => animate_length(
@@ -3461,14 +3513,10 @@ fn animate_length(
     *target = Some(sampled.into());
 }
 
-fn transition_policy(duration: Duration, delay: Duration, easing: &str) -> Transition {
-    let policy = Transition::new(duration).delay(delay);
-    match easing {
-        "linear" => policy.ease(|value| value),
-        "ease-in" => policy.ease(ease_in_cubic),
-        "ease-in-out" => policy.ease(ease_in_out_cubic),
-        _ => policy.ease(ease_out_cubic),
-    }
+fn transition_policy(duration: Duration, delay: Duration, easing: MotionEasing) -> Transition {
+    Transition::new(duration)
+        .delay(delay)
+        .ease(move |value| easing.sample(value))
 }
 
 fn sample_f32(
@@ -3487,7 +3535,7 @@ fn sample_f32(
         } => transition(
             (identity, channel),
             target,
-            transition_policy(*duration, *delay, easing),
+            transition_policy(*duration, *delay, *easing),
             window,
             cx,
         ),
@@ -3523,7 +3571,7 @@ fn sample_pixels(
         } => transition(
             (identity, channel),
             target,
-            transition_policy(*duration, *delay, easing),
+            transition_policy(*duration, *delay, *easing),
             window,
             cx,
         ),
@@ -4017,6 +4065,127 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
 }
 
 #[cfg(test)]
+mod motion_easing_tests {
+    use super::*;
+
+    fn bezier(x1: f64, y1: f64, x2: f64, y2: f64) -> MotionEasing {
+        MotionEasing::from_args(&[
+            Bridged::Number(x1),
+            Bridged::Number(y1),
+            Bridged::Number(x2),
+            Bridged::Number(y2),
+        ])
+        .expect("valid control points")
+    }
+
+    /// CSS Easing Functions, solved by plain bisection in f64: find the curve
+    /// parameter whose x is `t`, then read its y. Independent of the solver
+    /// under test.
+    fn css_reference(x1: f64, y1: f64, x2: f64, y2: f64, t: f64) -> f64 {
+        let coordinate = |a: f64, b: f64, s: f64| {
+            3.0 * a * s * (1.0 - s) * (1.0 - s) + 3.0 * b * s * s * (1.0 - s) + s * s * s
+        };
+        let (mut low, mut high) = (0.0, 1.0);
+        for _ in 0..80 {
+            let middle = (low + high) / 2.0;
+            if coordinate(x1, x2, middle) < t {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        coordinate(y1, y2, (low + high) / 2.0)
+    }
+
+    #[test]
+    fn every_easing_starts_at_zero_and_ends_at_one() {
+        for easing in [
+            MotionEasing::Linear,
+            MotionEasing::EaseIn,
+            MotionEasing::EaseOut,
+            MotionEasing::EaseInOut,
+            bezier(0.23, 1.0, 0.32, 1.0),
+            bezier(0.32, 0.72, 0.0, 1.0),
+            bezier(0.5, -0.6, 0.5, 1.6),
+        ] {
+            assert!(easing.sample(0.0).abs() < 1e-4, "{easing:?} at 0");
+            assert!((easing.sample(1.0) - 1.0).abs() < 1e-4, "{easing:?} at 1");
+        }
+    }
+
+    #[test]
+    fn the_recommended_curves_match_css() {
+        // Strong ease-out for UI entering, and the drawer/sheet curve, plus
+        // CSS `ease`, whose midpoint browsers publish as 0.8024.
+        for (x1, y1, x2, y2) in [
+            (0.23, 1.0, 0.32, 1.0),
+            (0.32, 0.72, 0.0, 1.0),
+            (0.25, 0.1, 0.25, 1.0),
+        ] {
+            let easing = bezier(x1, y1, x2, y2);
+            for step in 0..=100 {
+                let t = step as f64 / 100.0;
+                let expected = css_reference(x1, y1, x2, y2, t);
+                let got = f64::from(easing.sample(t as f32));
+                assert!(
+                    (got - expected).abs() < 1e-3,
+                    "cubic-bezier({x1}, {y1}, {x2}, {y2}) at {t}: {got}, CSS says {expected}"
+                );
+            }
+        }
+        assert!((bezier(0.25, 0.1, 0.25, 1.0).sample(0.5) - 0.8024).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_curve_with_y_in_range_never_runs_backwards() {
+        // x1 = 0 and x2 = 1 make x(s) nearly flat at both ends: the case
+        // where Newton's method stalls and bisection has to take over.
+        for easing in [
+            bezier(0.23, 1.0, 0.32, 1.0),
+            bezier(0.32, 0.72, 0.0, 1.0),
+            bezier(1.0, 0.0, 0.0, 1.0),
+            bezier(0.0, 1.0, 1.0, 0.0),
+        ] {
+            let mut previous = easing.sample(0.0);
+            for step in 1..=1000 {
+                let value = easing.sample(step as f32 / 1000.0);
+                assert!(value >= previous - 1e-5, "{easing:?} fell at step {step}");
+                assert!((-1e-5..=1.0 + 1e-5).contains(&value), "{easing:?} left 0..=1");
+                previous = value;
+            }
+        }
+    }
+
+    #[test]
+    fn y_beyond_the_unit_range_overshoots_like_css() {
+        let back_out = bezier(0.34, 1.56, 0.64, 1.0);
+        let peak = (0..=100)
+            .map(|step| back_out.sample(step as f32 / 100.0))
+            .fold(f32::MIN, f32::max);
+        assert!(peak > 1.05, "the curve must overshoot, peaked at {peak}");
+    }
+
+    #[test]
+    fn only_names_and_four_valid_points_parse() {
+        let number = Bridged::Number;
+        assert_eq!(
+            MotionEasing::from_args(&[Bridged::Str("ease-in-out".to_owned())]),
+            Some(MotionEasing::EaseInOut)
+        );
+        for invalid in [
+            vec![Bridged::Str("bounce".to_owned())],
+            vec![number(1.2), number(0.0), number(0.5), number(1.0)],
+            vec![number(0.2), number(0.0), number(-0.1), number(1.0)],
+            vec![number(0.2), number(f64::NAN), number(0.5), number(1.0)],
+            vec![number(0.2), number(0.0), number(1.0)],
+            vec![],
+        ] {
+            assert_eq!(MotionEasing::from_args(&invalid), None, "{invalid:?}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod motion_identity_tests {
     use super::*;
 
@@ -4084,7 +4253,7 @@ mod motion_identity_tests {
                 policy: MotionPolicy::Transition {
                     duration: Duration::from_millis(100),
                     delay: Duration::ZERO,
-                    easing: "linear".to_owned(),
+                    easing: MotionEasing::Linear,
                 },
             },
         );

@@ -22167,12 +22167,24 @@ declare module "gpui-shell" {
   }
 
   export type MotionProperty = "opacity" | "width" | "height" | "left" | "top";
-  export type MotionEasing = "linear" | "ease-in" | "ease-out" | "ease-in-out";
+  /**
+   * A named curve, or CSS `cubic-bezier(x1, y1, x2, y2)` control points
+   * with `x1` and `x2` in 0..1; `y` outside 0..1 overshoots. Good curves:
+   * `[0.23, 1, 0.32, 1]` (strong ease-out) for UI entering,
+   * `[0.32, 0.72, 0, 1]` for drawers and sheets.
+   */
+  export type MotionEasing =
+    | "linear"
+    | "ease-in"
+    | "ease-out"
+    | "ease-in-out"
+    | [x1: number, y1: number, x2: number, y2: number];
   export interface TransitionPolicy {
     /** Duration in milliseconds. */
     duration: number;
     /** Delay in milliseconds. */
     delay?: number;
+    /** Default ease-out. */
     easing?: MotionEasing;
   }
   export interface LoopPolicy {
