@@ -6,6 +6,8 @@ pub(super) struct PaneDrag {
     pane: String,
     tab: String,
     down: Point<Pixels>,
+    /// Where the pointer is now; the ghost follows it.
+    at: Point<Pixels>,
     moving: bool,
     target: Option<(String, Option<Edge>)>,
 }
@@ -21,6 +23,9 @@ fn drop_zone(bounds: Bounds<Pixels>, at: Point<Pixels>) -> Option<Option<Edge>> 
         .into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
     Some((distance < 0.25).then_some(edge))
 }
+
+/// The widest the drag ghost grows before its title is cut.
+const GHOST_MAX_W: f32 = 260.;
 
 /// The top row of a pane without a top header.
 const STRIP: f32 = 18.;
@@ -91,7 +96,7 @@ impl AppWindow {
         if self.pane_movable(pane) {
             self.pane_drag = Some(PaneDrag {
                 pane: pane.to_owned(), tab: self.model.active_tab().unwrap().id.clone(),
-                down: at, moving: false, target: None,
+                down: at, at, moving: false, target: None,
             });
             cx.notify();
         }
@@ -114,16 +119,73 @@ impl AppWindow {
         if !d.moving && (at.x - d.down.x).abs().max((at.y - d.down.y).abs()) < settings::z(4.) {
             return;
         }
+        let started = !d.moving;
         d.moving = true;
+        d.at = at;
         let target = self.pane_target(at);
         self.pane_drag.as_mut().unwrap().target = target;
+        // Mods see `dragging` on panes() only at the start and end, never per move.
+        if started {
+            self.publish_model(cx);
+        }
         cx.notify();
     }
 
     pub(super) fn cancel_pane_drag(&mut self, cx: &mut Context<Self>) {
-        if self.pane_drag.take().is_some() {
+        if let Some(d) = self.pane_drag.take() {
+            if d.moving {
+                self.publish_model(cx);
+            }
             cx.notify();
         }
+    }
+
+    /// Whether `pane` is being dragged, as panes() reports it.
+    pub(super) fn pane_dragging(&self, pane: &str) -> bool {
+        self.pane_drag.as_ref().is_some_and(|d| d.moving && d.pane == pane)
+    }
+
+    /// What the ghost shows: the pane's program icon and its title.
+    fn pane_label(&self, pane: &str, cx: &App) -> (Option<Value>, String) {
+        let Some(node) = self.model.active_tab().and_then(|t| t.root.find(pane)) else { return (None, String::new()) };
+        if let Some(Content::Mod { name, .. }) = node.content() {
+            return (None, node.title.clone().unwrap_or_else(|| name.clone()));
+        }
+        let Some(addr) = node.terminal() else { return (None, node.title.clone().unwrap_or_default()) };
+        let program = self.program(addr);
+        // As the header names it: a given name, else the program (a shell's title is often its path).
+        let title = node.title.clone().filter(|t| !t.is_empty())
+            .or_else(|| program.get("name").and_then(Value::as_str).map(str::to_owned))
+            .or_else(|| self.terms.get(pane).map(|t| t.view.read(cx).title.clone()))
+            .unwrap_or_default();
+        (Some(program), title)
+    }
+
+    /// A small copy of the pane's header beside the pointer, offset so the
+    /// cursor and the drop preview stay visible. Near the window's right
+    /// edge it moves to the pointer's left, so it is never cut off.
+    fn pane_ghost(&self, d: &PaneDrag, viewport: Size<Pixels>, cx: &App) -> AnyElement {
+        let (program, title) = self.pane_label(&d.pane, cx);
+        let icon = program.as_ref().and_then(|p| {
+            let path = p.get("icon")?.as_str()?.to_owned();
+            let size = settings::z(14.);
+            Some(if p.get("tint").and_then(Value::as_bool).unwrap_or(true) {
+                svg().path(path).size(size).flex_none().text_color(c("foreground")).into_any_element()
+            } else {
+                img(mods::app_dir().join(path)).size(size).flex_none().into_any_element()
+            })
+        });
+        let gap = settings::z(12.);
+        let flip = d.at.x + gap + settings::z(GHOST_MAX_W) > viewport.width;
+        div().id("pane-ghost").absolute().top(d.at.y + gap)
+            .when(flip, |g| g.right(viewport.width - d.at.x + gap)).when(!flip, |g| g.left(d.at.x + gap))
+            .h(settings::z(28.)).px(settings::z(10.)).flex().items_center().gap(settings::z(7.))
+            .max_w(settings::z(GHOST_MAX_W)).rounded(settings::z(8.))
+            .bg(c("popover")).border_1().border_color(c("accent")).shadow_md().opacity(0.9)
+            .text_size(settings::z(12.5)).text_color(c("foreground"))
+            .children(icon)
+            .child(div().min_w_0().truncate().child(title))
+            .into_any_element()
     }
 
     fn pane_release(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -139,12 +201,13 @@ impl AppWindow {
         {
             self.sync(window, cx);
         }
+        self.publish_model(cx);
         cx.defer_in(window, |this, window, cx| this.restore_focus(window, cx));
         cx.notify();
         true
     }
 
-    pub(super) fn pane_drag_layer(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn pane_drag_layer(&self, viewport: Size<Pixels>, cx: &mut Context<Self>) -> AnyElement {
         let preview = self.pane_drag.as_ref().and_then(|d| d.target.as_ref()).and_then(|(id, edge)| {
             let mut b = *self.bounds.borrow().get(id)?;
             match edge {
@@ -157,10 +220,18 @@ impl AppWindow {
             Some(div().absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height)
                 .bg(c("accent").opacity(0.18)).border_2().border_color(c("accent")).into_any_element())
         });
+        let moving = self.pane_drag.as_ref().filter(|d| d.moving);
+        // The pane's own place fades while it is away, as a dragged tab's does.
+        let source = moving.and_then(|d| {
+            let b = *self.bounds.borrow().get(&d.pane)?;
+            Some(div().absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height)
+                .bg(c("background").opacity(0.6)).into_any_element())
+        });
+        let ghost = moving.map(|d| self.pane_ghost(d, viewport, cx));
         let this = cx.entity().downgrade();
         div().id("pane-drag-layer").absolute().inset_0()
             .when(self.pane_drag.is_some(), |d| d.occlude().cursor(CursorStyle::ClosedHand))
-            .children(preview).child(canvas(
+            .children(source).children(preview).children(ghost).child(canvas(
             |_, _, _| {},
             move |_, _, window, _| {
                 let t = this.clone();

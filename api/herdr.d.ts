@@ -224,7 +224,7 @@ export interface PaneScroll {
 export interface PaneInfo {
   pane: string;
   /** null for a mod pane (`pane.split {mod}`): then `mod` names it, and only
-   *  pane, mod, tab, title, name, focused and zoomed are set. */
+   *  pane, mod, tab, title, name, focused, zoomed, movable and dragging are set. */
   terminal: string | null;
   mod?: string;
   tab: string;
@@ -243,6 +243,9 @@ export interface PaneInfo {
   zoomed: boolean;
   /** The app's top-center grip can rearrange this pane. False when zoomed or alone. */
   movable: boolean;
+  /** True while this pane is dragged by its grip (after the pointer moves); false
+   *  again on drop, Escape or a drop outside a pane. Not updated per pointer move. */
+  dragging: boolean;
   /** History scroll for a terminal pane's attached view; null for mod panes / alt-screen. Live. */
   scroll?: PaneScroll | null;
   /** Solid program background as #rrggbb under an opted-in header, including

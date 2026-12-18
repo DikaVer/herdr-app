@@ -311,7 +311,10 @@ Properties any node can have:
   Center drop swaps panes; an edge drop places beside it. Escape or dropping outside
   another pane cancels. Zoomed tabs and one-pane tabs don't drag. The grip appears
   on top-edge hover, regardless of the header's position or presence. Only the grip
-  starts dragging; header mods don't need drag handlers. `panes()` exposes `movable`.
+  starts dragging; header mods don't need drag handlers. While a pane moves, a small
+  copy of its header (program icon and name) follows the pointer and the pane's own
+  place fades. `panes()` exposes `movable`, and `dragging` while that pane is being
+  dragged (set once the pointer has moved, cleared on drop or cancel).
 - `floating`: blocks over this node (below).
 - `window_drag: true`: dragging the node moves the window, a double-click
   maximizes it. A mod's own control inside opts out by stopping the press:
