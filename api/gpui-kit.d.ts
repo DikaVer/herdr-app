@@ -1244,24 +1244,36 @@ declare module "gpui-kit" {
      * lets the pointer cross the gap between the two.
      */
     close_delay<Self extends Element>(this: Self, ms: number): Self;
-    /** Animates later target changes entirely in native GPUI code. */
+    /**
+     * Animates later target changes entirely in native GPUI code. Under the
+     * system's reduced motion, width, height, left and top jump to the new
+     * value, and an opacity fade lasts at most 200 ms.
+     */
     transition<Self extends Element>(this: Self, property: import("gpui-shell").MotionProperty, policy: number | import("gpui-shell").TransitionPolicy): Self;
-    /** Springs later target changes entirely in native GPUI code. */
+    /**
+     * Springs later target changes entirely in native GPUI code. Under the
+     * system's reduced motion, width, height, left and top jump to the new
+     * value, and opacity fades for at most 200 ms.
+     */
     spring<Self extends Element>(this: Self, property: import("gpui-shell").MotionProperty, policy?: import("gpui-shell").SpringPolicy): Self;
     /**
      * Shows each string in turn as this element's text, `ms` apart, forever: a
      * spinner. Runs natively (render never runs for it) and only while drawn;
-     * every view shares one clock. `ms` at least 16.
+     * every view shares one clock. `ms` at least 16. Keeps running under
+     * reduced motion, because it shows status.
      */
     frames<Self extends Element>(this: Self, list: string[], ms: number): Self;
     /**
      * Swings a property between `from` and `to` and back every `period` ms,
      * forever (a pulse). Runs natively at about 30 fps, only while drawn.
+     * Under the system's reduced motion it holds still: opacity at the more
+     * opaque of `from` and `to`, other properties at `from`.
      */
     loop<Self extends Element>(this: Self, property: import("gpui-shell").MotionProperty, policy: import("gpui-shell").LoopPolicy): Self;
     /**
      * Turns an `svg` once every `ms`, forever (a spinner: draw an arc).
      * Runs natively at about 30 fps, only while drawn. `ms` at least 100.
+     * Keeps turning under reduced motion, because it shows status.
      */
     spin<Self extends Element>(this: Self, ms: number): Self;
 

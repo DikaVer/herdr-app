@@ -73,7 +73,7 @@ impl AppWindow {
     }
 
     /// What mods know about the window: `window()`.
-    pub(super) fn window_json(&self, window: &Window) -> Value {
+    pub(super) fn window_json(&self, window: &Window, cx: &App) -> Value {
         let platform = if cfg!(target_os = "macos") {
             "macos"
         } else if cfg!(windows) {
@@ -95,6 +95,7 @@ impl AppWindow {
             "fullscreen": window.is_fullscreen(),
             "active": self.window_active,
             "visible": window.is_visible(),
+            "reduce_motion": cx.reduce_motion(),
         })
     }
 

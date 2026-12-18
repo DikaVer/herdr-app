@@ -1312,7 +1312,11 @@ Rules:
   `mods/workspace-chrome/spinner.svg`), or `.loop("opacity", { from:
   0.4, to: 1, period: 1200 })` (also width, height, left, top), and
   `.transition(...)` for changes. These animations run without your script
-  and stop when hidden. An SVG spin or an opacity loop on a plain SVG can
+  and stop when hidden. They follow the system's reduce-motion setting:
+  width, height, left and top changes jump, opacity fades last at most
+  200 ms, loops hold still, and `frames` and `spin` keep going because
+  they show status. `window()?.reduce_motion` tells you the setting, for
+  motion you draw yourself. An SVG spin or an opacity loop on a plain SVG can
   reuse the window's rendered scene. Other loops and active transitions can
   rebuild the native view every frame, so keep those animated views small.
   Timers are for data (a clock, a fetch), and only as often

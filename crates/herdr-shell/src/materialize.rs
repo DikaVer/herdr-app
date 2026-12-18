@@ -794,7 +794,7 @@ fn materialize_node(
     let motion_identity = motion_element_id(id, behavior.key.clone(), &component);
     apply_motion(motion_identity, &motions, &mut refinement, window, cx);
     let svg_animation = if matches!(component, Component::Svg(_)) {
-        svg_animation(&mut behavior, &mut refinement)
+        svg_animation(&mut behavior, &mut refinement, cx.reduce_motion())
     } else {
         None
     };
@@ -3246,6 +3246,33 @@ struct Loop {
     easing: String,
 }
 
+impl Loop {
+    /// Where a loop holds under reduced motion. A pulse holds where it is most
+    /// visible, so a blinking badge stays on; anything else holds at `from`,
+    /// its resting place.
+    fn rest(&self) -> f32 {
+        match self.property {
+            MotionProperty::Opacity => self.from.max(self.to).clamp(0.0, 1.0),
+            _ => self.from,
+        }
+    }
+}
+
+/// Under reduced motion a fade stays, as on Apple's platforms, but lasts at
+/// most this long. Movement and size changes snap instead: gpui-base's
+/// `transition` and `spring` finish at once while `cx.reduce_motion()` is set.
+const REDUCED_FADE: Duration = Duration::from_millis(200);
+
+/// The short cross-fade that replaces an opacity transition or spring.
+fn reduced_fade(policy: &MotionPolicy) -> Transition {
+    let (duration, delay, easing) = match policy {
+        MotionPolicy::Transition { duration, delay, easing } => (*duration, *delay, easing.as_str()),
+        MotionPolicy::Spring { response, .. } => (*response, Duration::ZERO, "ease-out"),
+    };
+    transition_policy(duration.min(REDUCED_FADE), delay, easing)
+        .reduced_motion(gpui_base::motion::ReducedMotion::Continue)
+}
+
 /// Shared phase for loops that sample their values during materialization.
 fn loop_clock_ms() -> f64 {
     static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -3260,6 +3287,7 @@ thread_local! {
 fn svg_animation(
     behavior: &mut Behavior,
     refinement: &mut StyleRefinement,
+    reduce_motion: bool,
 ) -> Option<gpui::TimedTransformation> {
     use gpui::{Easing, TimedTransformation, Transformation};
 
@@ -3267,8 +3295,13 @@ fn svg_animation(
         return None;
     }
     if let Some(period) = behavior.spin.and_then(checked_milliseconds) {
+        // A spinner shows that work is going on, so it turns under reduced motion too.
         let rotation = TimedTransformation::rotation(period, Transformation::default());
-        return Some(rotation.with_max_fps(10.0));
+        return Some(rotation.with_max_fps(10.0).essential());
+    }
+    // A pulse is decoration: `apply_loops` holds it still.
+    if reduce_motion {
+        return None;
     }
 
     // The scene can fade the sprite. Decorations on the SVG still need the
@@ -3353,6 +3386,9 @@ fn apply_loops<'a>(behavior: &'a Behavior, refinement: &mut StyleRefinement, win
         next = next.min((step + 1.0) * ms - now);
         ((step as usize) % list.len(), list.as_slice())
     });
+    // Under reduced motion a loop holds still and needs no redraw; frames,
+    // which show status, keep running.
+    let reduced = cx.reduce_motion();
     for l in &behavior.loops {
         let phase = (now % l.period) / l.period;
         let x = if phase < 0.5 { phase * 2.0 } else { 2.0 - phase * 2.0 } as f32;
@@ -3363,6 +3399,7 @@ fn apply_loops<'a>(behavior: &'a Behavior, refinement: &mut StyleRefinement, win
             _ => ease_in_out_cubic(x),
         };
         let value = l.from + (l.to - l.from) * eased;
+        let value = if reduced { l.rest() } else { value };
         match l.property {
             MotionProperty::Opacity => refinement.opacity = Some(value.clamp(0.0, 1.0)),
             MotionProperty::Width => refinement.size.width = Some(gpui::px(value).into()),
@@ -3370,9 +3407,13 @@ fn apply_loops<'a>(behavior: &'a Behavior, refinement: &mut StyleRefinement, win
             MotionProperty::Left => refinement.inset.left = Some(gpui::px(value).into()),
             MotionProperty::Top => refinement.inset.top = Some(gpui::px(value).into()),
         }
-        next = next.min(1000.0 / 30.0);
+        if !reduced {
+            next = next.min(1000.0 / 30.0);
+        }
     }
-    wake_view_after(Duration::from_secs_f64(next.max(1.0) / 1000.0), window, cx);
+    if next.is_finite() {
+        wake_view_after(Duration::from_secs_f64(next.max(1.0) / 1000.0), window, cx);
+    }
     text
 }
 
@@ -3399,14 +3440,12 @@ fn apply_motion(
         match motion.property {
             MotionProperty::Opacity => {
                 if let Some(target) = refinement.opacity {
-                    refinement.opacity = Some(sample_f32(
-                        identity.clone(),
-                        channel,
-                        target,
-                        &motion.policy,
-                        window,
-                        cx,
-                    ));
+                    refinement.opacity = Some(if cx.reduce_motion() {
+                        let fade = reduced_fade(&motion.policy);
+                        transition((identity.clone(), channel), target, fade, window, cx)
+                    } else {
+                        sample_f32(identity.clone(), channel, target, &motion.policy, window, cx)
+                    });
                 }
             }
             MotionProperty::Width => animate_length(
@@ -4072,6 +4111,40 @@ mod motion_identity_tests {
             motion_element_id(41, None, &Component::Input(23)),
             gpui::ElementId::NamedInteger("gpui-shell-input".into(), 23)
         );
+    }
+
+    #[test]
+    fn a_held_loop_shows_a_pulse_at_full_strength_and_movement_at_rest() {
+        let held = |property, from, to| {
+            Loop { property, from, to, period: 1000.0, easing: String::new() }.rest()
+        };
+        assert_eq!(held(MotionProperty::Opacity, 0.0, 1.0), 1.0);
+        assert_eq!(held(MotionProperty::Opacity, 0.9, 0.3), 0.9);
+        assert_eq!(held(MotionProperty::Top, 0.0, -5.0), 0.0);
+        assert_eq!(held(MotionProperty::Width, 40.0, 80.0), 40.0);
+    }
+
+    #[test]
+    fn under_reduced_motion_a_spin_keeps_turning_and_an_svg_pulse_is_left_to_hold() {
+        use gpui::{TimedTransformation, Transformation};
+
+        let mut spinner = Behavior { spin: Some(900.0), ..Behavior::default() };
+        let turning = svg_animation(&mut spinner, &mut StyleRefinement::default(), true);
+        let expected = TimedTransformation::rotation(Duration::from_millis(900), Transformation::default())
+            .with_max_fps(10.0)
+            .essential();
+        assert_eq!(turning, Some(expected));
+
+        let mut pulse = Behavior::default();
+        pulse.loops.push(Loop {
+            property: MotionProperty::Opacity,
+            from: 0.0,
+            to: 1.0,
+            period: 900.0,
+            easing: String::new(),
+        });
+        assert_eq!(svg_animation(&mut pulse, &mut StyleRefinement::default(), true), None);
+        assert_eq!(pulse.loops.len(), 1, "apply_loops holds the pulse");
     }
 
     #[test]

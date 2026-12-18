@@ -334,6 +334,10 @@ export function commands(): { name: string; args: { name: string; required: bool
  *  and may be false when fully covered, depending on the window manager. On Wayland it
  *  stays true unless the compositor reports the xdg-shell `suspended` state (v6 or newer).
  *  Check it from a timer to pause work when false and use `render` to restart when true.
+ *  `reduce_motion` is true when the system asks for less motion (Reduce motion on macOS,
+ *  Animation effects off on Windows, the desktop portal's reduced-motion setting on Linux).
+ *  Native motion already follows it; read it to swap your own movement for a fade.
+ *  Windows and macOS are read again when the window becomes active.
  *  Null when there is no window (during `herdr-app check`): read it as `window()?.visible`. */
 export function window(): {
   platform: "linux" | "macos" | "windows";
@@ -343,6 +347,7 @@ export function window(): {
   fullscreen: boolean;
   active: boolean;
   visible: boolean;
+  reduce_motion: boolean;
 } | null;
 
 /** Sets the OS window's title, which window switchers, taskbars and time trackers read. The last

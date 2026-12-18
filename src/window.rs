@@ -762,7 +762,7 @@ impl AppWindow {
         // A hidden window draws no frames, so publish here rather than in render:
         // a mod's timer can see it and stop work nobody can see.
         w._visibility = Some(cx.observe_window_visibility(window, |this, _, window, cx| {
-            if mods::publish_window(this.window_json(window)) {
+            if mods::publish_window(this.window_json(window, cx)) {
                 this.refresh_snapshot_mods(cx);
             }
         }));
@@ -4876,13 +4876,16 @@ impl AppWindow {
             self.window_active = active;
             if active {
                 self.sync(window, cx);
+                // Windows and macOS do not tell the app when "reduce motion"
+                // changes; coming back from the settings app activates the window.
+                gpui_base::apply_system_reduce_motion(cx);
             } else {
                 self.looked.clear();
             }
             // Tell mods now: render publishes window() too, but a mod it refreshes
             // waits for another frame, which an idle window that just lost focus
             // may not draw for a long time.
-            if mods::publish_window(self.window_json(window)) {
+            if mods::publish_window(self.window_json(window, cx)) {
                 self.refresh_snapshot_mods(cx);
             }
         }
@@ -6479,7 +6482,7 @@ impl Render for AppWindow {
         self.tick_floats(window);
         self.apply_titlebar(window);
         self.apply_blur(window);
-        if mods::publish_window(self.window_json(window)) {
+        if mods::publish_window(self.window_json(window, cx)) {
             self.refresh_snapshot_mods(cx);
         }
         // On these platforms GPUI keeps the last in-window position after pointer exit.

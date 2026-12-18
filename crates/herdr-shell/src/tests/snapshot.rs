@@ -361,6 +361,99 @@ export default class Indicator extends View {
     assert_eq!(runtime.metrics().read().script_renders(), 2);
 }
 
+/// Native frames requested right after a checkbox retargets `property` (the
+/// `.on ? on : off` value) under `motion`, with the system asking for reduced motion.
+fn frames_after_reduced_retarget(cx: &mut TestAppContext, setter: &str, motion: &str) -> usize {
+    let source = format!(
+        r#"
+import {{ View, div }} from "gpui-kit";
+import {{ Checkbox }} from "gpui-base";
+
+export default class Panel extends View {{
+  init() {{ this.on = false; }}
+  render(cx) {{
+    return div()
+      .id("panel")
+      .{setter}
+      .{motion}
+      .child(Checkbox.new("on").on_change((on, cx) => {{ this.on = on; cx.notify(); }}));
+  }}
+}}
+"#
+    );
+    let (runtime, mut context, view) = script_view(cx, &source);
+    context.update(|_, cx| cx.set_reduce_motion(true));
+    render_once(&mut context, &view);
+    let callback = click_target(&mut context, &view);
+    context.update(|window, cx| runtime.dispatch_change(callback, true, window, cx));
+    render_once(&mut context, &view);
+    context.update(|window, cx| window.simulate_next_frame(cx))
+}
+
+#[gpui::test]
+fn reduced_motion_snaps_movement_and_size(cx: &mut TestAppContext) {
+    for (setter, motion) in [
+        ("w(this.on ? 320 : 64)", r#"transition("width", { duration: 180 })"#),
+        ("left(this.on ? 240 : 0)", r#"spring("left", { response: 250 })"#),
+    ] {
+        assert_eq!(
+            frames_after_reduced_retarget(cx, setter, motion),
+            0,
+            "{motion} must reach its target at once"
+        );
+    }
+}
+
+#[gpui::test]
+fn reduced_motion_keeps_fades(cx: &mut TestAppContext) {
+    for motion in [
+        r#"transition("opacity", { duration: 600 })"#,
+        r#"spring("opacity", { response: 400 })"#,
+    ] {
+        assert_eq!(
+            frames_after_reduced_retarget(cx, "opacity(this.on ? 1 : 0.2)", motion),
+            1,
+            "{motion} must still fade"
+        );
+    }
+}
+
+/// How often a view with an opacity pulse asks to be drawn again within 300 ms.
+fn loop_wakes(cx: &mut TestAppContext, reduce_motion: bool) -> usize {
+    let source = r#"
+import { View, div } from "gpui-kit";
+
+export default class Badge extends View {
+  render() {
+    return div().id("badge").loop("opacity", { from: 0, to: 1, period: 400 });
+  }
+}
+"#;
+    let (_runtime, mut context, view) = script_view(cx, source);
+    context.update(|_, cx| cx.set_reduce_motion(reduce_motion));
+    let wakes = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _observer = context.update(|_, cx| {
+        let wakes = wakes.clone();
+        cx.observe(&view, move |_, _| wakes.set(wakes.get() + 1))
+    });
+    render_once(&mut context, &view);
+    context
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    context.run_until_parked();
+    wakes.get()
+}
+
+#[gpui::test]
+fn a_loop_redraws_its_view(cx: &mut TestAppContext) {
+    assert!(loop_wakes(cx, false) > 0);
+}
+
+#[gpui::test]
+fn reduced_motion_holds_loops_without_redraws(cx: &mut TestAppContext) {
+    assert_eq!(loop_wakes(cx, true), 0);
+}
+
 #[gpui::test]
 fn a_script_notify_causes_exactly_one_rebuild(cx: &mut TestAppContext) {
     let (runtime, mut context, view) = script_view(cx, TOGGLE);
