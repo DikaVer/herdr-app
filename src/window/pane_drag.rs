@@ -9,7 +9,49 @@ pub(super) struct PaneDrag {
     /// Where the pointer is now; the ghost follows it.
     at: Point<Pixels>,
     moving: bool,
+    /// When the drag started moving; the ghost fades in from here.
+    shown: Option<Instant>,
     target: Option<(String, Option<Edge>)>,
+    /// How the drop preview reaches the current target.
+    glide: Option<Glide>,
+}
+
+/// The drop preview's way to its target: it fades in from `born`, when it
+/// first appeared, and glides from `from` since `start`, when the target changed.
+struct Glide {
+    born: Instant,
+    from: Option<Bounds<Pixels>>,
+    start: Instant,
+}
+
+const GHOST_FADE_MS: f32 = 120.;
+const GLIDE_MS: f32 = 150.;
+
+/// Cubic ease-out of how far `ms` is into a `total` ms motion, 0 to 1.
+fn ease_out(ms: f32, total: f32) -> f32 {
+    1. - (1. - (ms / total).clamp(0., 1.)).powi(3)
+}
+
+fn since(start: Instant) -> f32 {
+    start.elapsed().as_secs_f32() * 1000.
+}
+
+fn lerp_bounds(a: Bounds<Pixels>, b: Bounds<Pixels>, e: f32) -> Bounds<Pixels> {
+    let l = |x: Pixels, y: Pixels| x + (y - x) * e;
+    Bounds::new(point(l(a.origin.x, b.origin.x), l(a.origin.y, b.origin.y)),
+        size(l(a.size.width, b.size.width), l(a.size.height, b.size.height)))
+}
+
+/// The part of the target pane a drop at `edge` fills.
+fn zone_bounds(mut b: Bounds<Pixels>, edge: Option<Edge>) -> Bounds<Pixels> {
+    match edge {
+        Some(Edge::Left) => b.size.width /= 2.,
+        Some(Edge::Right) => { b.size.width /= 2.; b.origin.x += b.size.width; }
+        Some(Edge::Top) => b.size.height /= 2.,
+        Some(Edge::Bottom) => { b.size.height /= 2.; b.origin.y += b.size.height; }
+        None => {}
+    }
+    b
 }
 
 /// The outer quarter of a pane chooses its nearest edge; the middle swaps.
@@ -96,7 +138,7 @@ impl AppWindow {
         if self.pane_movable(pane) {
             self.pane_drag = Some(PaneDrag {
                 pane: pane.to_owned(), tab: self.model.active_tab().unwrap().id.clone(),
-                down: at, at, moving: false, target: None,
+                down: at, at, moving: false, shown: None, target: None, glide: None,
             });
             cx.notify();
         }
@@ -122,8 +164,19 @@ impl AppWindow {
         let started = !d.moving;
         d.moving = true;
         d.at = at;
+        if started {
+            d.shown = Some(Instant::now());
+        }
         let target = self.pane_target(at);
-        self.pane_drag.as_mut().unwrap().target = target;
+        let d = self.pane_drag.as_ref().unwrap();
+        if target != d.target {
+            // Glide from where the preview is drawn now; a fresh one fades in.
+            let now = Instant::now();
+            let born = d.glide.as_ref().map_or(now, |g| g.born);
+            let glide = target.is_some().then(|| Glide { born, from: self.preview_bounds(d), start: now });
+            let d = self.pane_drag.as_mut().unwrap();
+            (d.target, d.glide) = (target, glide);
+        }
         // Mods see `dragging` on panes() only at the start and end, never per move.
         if started {
             self.publish_model(cx);
@@ -164,7 +217,7 @@ impl AppWindow {
     /// A small copy of the pane's header beside the pointer, offset so the
     /// cursor and the drop preview stay visible. Near the window's right
     /// edge it moves to the pointer's left, so it is never cut off.
-    fn pane_ghost(&self, d: &PaneDrag, viewport: Size<Pixels>, cx: &App) -> AnyElement {
+    fn pane_ghost(&self, d: &PaneDrag, viewport: Size<Pixels>, fade: f32, cx: &App) -> AnyElement {
         let (program, title) = self.pane_label(&d.pane, cx);
         let icon = program.as_ref().and_then(|p| {
             let path = p.get("icon")?.as_str()?.to_owned();
@@ -181,7 +234,7 @@ impl AppWindow {
             .when(flip, |g| g.right(viewport.width - d.at.x + gap)).when(!flip, |g| g.left(d.at.x + gap))
             .h(settings::z(28.)).px(settings::z(10.)).flex().items_center().gap(settings::z(7.))
             .max_w(settings::z(GHOST_MAX_W)).rounded(settings::z(8.))
-            .bg(c("popover")).border_1().border_color(c("accent")).shadow_md().opacity(0.9)
+            .bg(c("popover")).border_1().border_color(c("accent")).shadow_md().opacity(0.9 * fade)
             .text_size(settings::z(12.5)).text_color(c("foreground"))
             .children(icon)
             .child(div().min_w_0().truncate().child(title))
@@ -207,17 +260,29 @@ impl AppWindow {
         true
     }
 
-    pub(super) fn pane_drag_layer(&self, viewport: Size<Pixels>, cx: &mut Context<Self>) -> AnyElement {
-        let preview = self.pane_drag.as_ref().and_then(|d| d.target.as_ref()).and_then(|(id, edge)| {
-            let mut b = *self.bounds.borrow().get(id)?;
-            match edge {
-                Some(Edge::Left) => b.size.width /= 2.,
-                Some(Edge::Right) => { b.size.width /= 2.; b.origin.x += b.size.width; }
-                Some(Edge::Top) => b.size.height /= 2.,
-                Some(Edge::Bottom) => { b.size.height /= 2.; b.origin.y += b.size.height; }
-                None => {}
-            }
-            Some(div().absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height)
+    /// Where the drop preview is drawn now, partway along its glide.
+    fn preview_bounds(&self, d: &PaneDrag) -> Option<Bounds<Pixels>> {
+        let (id, edge) = d.target.as_ref()?;
+        let to = zone_bounds(*self.bounds.borrow().get(id)?, *edge);
+        Some(match d.glide.as_ref().and_then(|g| Some((g.from?, g.start))) {
+            Some((from, start)) => lerp_bounds(from, to, ease_out(since(start), GLIDE_MS)),
+            None => to,
+        })
+    }
+
+    /// Draws the drop preview, the faded source and the ghost. Only their
+    /// fade and glide animate (asking for frames until they settle); the
+    /// ghost's position follows the pointer as it is, and on drop or cancel
+    /// the layer empties at once.
+    pub(super) fn pane_drag_layer(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let viewport = window.viewport_size();
+        let mut animating = false;
+        let preview = self.pane_drag.as_ref().and_then(|d| {
+            let b = self.preview_bounds(d)?;
+            let g = d.glide.as_ref()?;
+            animating |= since(g.start) < GLIDE_MS || since(g.born) < GHOST_FADE_MS;
+            let fade = ease_out(since(g.born), GHOST_FADE_MS);
+            Some(div().absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height).opacity(fade)
                 .bg(c("accent").opacity(0.18)).border_2().border_color(c("accent")).into_any_element())
         });
         let moving = self.pane_drag.as_ref().filter(|d| d.moving);
@@ -227,7 +292,14 @@ impl AppWindow {
             Some(div().absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height)
                 .bg(c("background").opacity(0.6)).into_any_element())
         });
-        let ghost = moving.map(|d| self.pane_ghost(d, viewport, cx));
+        let ghost = moving.map(|d| {
+            let ms = d.shown.map_or(GHOST_FADE_MS, since);
+            animating |= ms < GHOST_FADE_MS;
+            self.pane_ghost(d, viewport, ease_out(ms, GHOST_FADE_MS), cx)
+        });
+        if animating {
+            window.request_animation_frame();
+        }
         let this = cx.entity().downgrade();
         div().id("pane-drag-layer").absolute().inset_0()
             .when(self.pane_drag.is_some(), |d| d.occlude().cursor(CursorStyle::ClosedHand))
@@ -256,7 +328,7 @@ impl AppWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{STRIP, drop_zone, inherited_movable, top_strip};
+    use super::{GLIDE_MS, STRIP, drop_zone, ease_out, inherited_movable, lerp_bounds, top_strip, zone_bounds};
     use crate::layout::{Axis, Content, Edge, Node};
     use gpui::{Bounds, point, px, size};
     #[test]
@@ -267,6 +339,24 @@ mod tests {
             (500., 590., Some(Some(Edge::Bottom))), (99., 400., None)] {
             assert_eq!(drop_zone(b, point(px(x), px(y))), expected);
         }
+    }
+    #[test]
+    fn ease_out_starts_fast_and_settles_at_the_end() {
+        assert_eq!(ease_out(0., GLIDE_MS), 0.);
+        assert!(ease_out(GLIDE_MS / 2., GLIDE_MS) > 0.8);
+        assert_eq!(ease_out(GLIDE_MS, GLIDE_MS), 1.);
+        assert_eq!(ease_out(GLIDE_MS * 4., GLIDE_MS), 1.);
+        assert_eq!(ease_out(-5., GLIDE_MS), 0.);
+    }
+    #[test]
+    fn preview_glides_between_zones() {
+        let pane = Bounds::new(point(px(100.), px(200.)), size(px(800.), px(400.)));
+        let (left, right) = (zone_bounds(pane, Some(Edge::Left)), zone_bounds(pane, Some(Edge::Right)));
+        assert_eq!(right, Bounds::new(point(px(500.), px(200.)), size(px(400.), px(400.))));
+        assert_eq!(lerp_bounds(left, right, 0.), left);
+        assert_eq!(lerp_bounds(left, right, 1.), right);
+        let whole = zone_bounds(pane, None);
+        assert_eq!(lerp_bounds(left, whole, 0.5), Bounds::new(point(px(100.), px(200.)), size(px(600.), px(400.))));
     }
     #[test]
     fn hover_strip_is_only_the_panes_top_edge() {
